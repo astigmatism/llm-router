@@ -3,11 +3,21 @@ import { hostCatalogFile, readHostSource, readHostSources, LOCAL_HOST_ID } from 
 import { BackendAdapterError, SUPPORTED_BACKEND_KINDS, validatedReasoningPolicy } from './backend-adapters.js';
 
 // Largest one-slot working context a resident entry may publish. The native
-// window of the Qwen3.8 models is 262,144; anything above it is a rope-scaled
-// extension, and the runtime controller owns per-profile qualification for
-// those (measured on the deployment host, stated in the profile). This
-// contract only bounds what the router will admit.
-export const RESIDENT_CONTEXT_LIMIT = 524288;
+// window of the Qwen3.8 models is 262,144; the Qwen4-35B-A3B pack is 1,048,576
+// with no rope scaling of its own, so a profile stating that window states a
+// trained one and not a stretched one. Anything above a model's trained window
+// is a rope-scaled extension, and the runtime controller owns per-profile
+// qualification for those (measured on the deployment host, stated in the
+// profile). This contract only bounds what the router will admit.
+//
+// It moves as a coordinated two-repo release with ai-runtime's
+// ROUTER_CONTEXT_LIMIT, and the order is not stylistic: catalog validation is
+// atomic per read, so a 1,048,576 publication at a router still on 524,288
+// 503s every model route until that router is repointed, while the widening
+// half of the hazard does not exist -- this router serves the old 524,288
+// catalog without noticing. Router image first, controller second. The 2×
+// step to 524,288 went out the same way on 2026-10-18 (llm-router 0d9dc83).
+export const RESIDENT_CONTEXT_LIMIT = 1048576;
 
 function invalid(message, host = null) {
   const error = new BackendAdapterError(503, 'INVALID_MODEL_CATALOG', host ? `${message} (host ${JSON.stringify(host)})` : message, 'model');

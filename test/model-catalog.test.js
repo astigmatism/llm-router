@@ -7,7 +7,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { loadConfig } from '../src/config.js';
 import { createRouterServer } from '../src/server.js';
-import { readModelCatalog, selectCatalogModel } from '../src/model-catalog.js';
+import { readModelCatalog, selectCatalogModel, RESIDENT_CONTEXT_LIMIT } from '../src/model-catalog.js';
 import { writeActiveModelMarker } from '../src/active-model.js';
 
 const template = JSON.parse(await fs.readFile(new URL('../runtime/primary-model-catalog.json', import.meta.url)));
@@ -76,7 +76,7 @@ const chat = (model, content = '17*19', extra = {}) => ({ ...(model ? { model } 
 test('qualified Daytime context extensions update aliases and actual admission boundaries', async (t) => {
   const f = await fixture(t);
   const night = structuredClone(f.marker.models[1]);
-  for (const context of [147456, 163840, 262144, 524288]) {
+  for (const context of [147456, 163840, 262144, 524288, 1048576]) {
     const day = f.marker.models[0];
     Object.assign(day, { context_length: context, total_context_length: context,
       display_name: `Daytime (${context / 1024}K)` });
@@ -97,11 +97,27 @@ test('qualified Daytime context extensions update aliases and actual admission b
     assert.equal((await f.post('/v1/chat/completions', chat('daytime', `INPUT=${boundary}`))).status, 200);
     assert.equal((await f.post('/v1/chat/completions', chat('daytime', `INPUT=${boundary + 1}`))).status, 400);
   }
-  // One token beyond the 512K contract ceiling, with consistent totals, exceeds it.
-  Object.assign(f.marker.models[0], { context_length: 524289, total_context_length: 524289 });
+  // One token beyond the contract ceiling, with consistent totals, exceeds it. The ladder above
+  // walked the previous ceiling and stops one short of this one on purpose: 524,288 stays admissible
+  // (the widening half of a coordinated release costs nothing here) and 1,048,577 is refused whole.
+  Object.assign(f.marker.models[0], { context_length: RESIDENT_CONTEXT_LIMIT + 1,
+    total_context_length: RESIDENT_CONTEXT_LIMIT + 1 });
   Object.assign(f.marker, f.marker.models[0]);
   await fs.writeFile(f.file, JSON.stringify(f.marker));
-  await assert.rejects(readModelCatalog(f.config), { code: 'INVALID_MODEL_CATALOG', message: /1–524288 tokens/ });
+  await assert.rejects(readModelCatalog(f.config), { code: 'INVALID_MODEL_CATALOG',
+    message: new RegExp(`1–${RESIDENT_CONTEXT_LIMIT} tokens`) });
+});
+
+test('the ceiling is the coordinated number both repos move together', () => {
+  // RESIDENT_CONTEXT_LIMIT is half of a two-repo contract with ai-runtime's ROUTER_CONTEXT_LIMIT, and
+  // the order is load-bearing rather than stylistic: catalog validation is atomic per read, so a
+  // 1,048,576 publication at a router still pinned to 524,288 is a 503 INVALID_MODEL_CATALOG on
+  // every model route while /health stays green, until that router is repointed. The widening half
+  // of the hazard does not exist -- this router serves the previous 524,288 catalog without
+  // noticing -- which is what makes "router image first, controller second" enforceable. Asserting
+  // the literal here is what makes a revert in either direction loud rather than silent.
+  assert.equal(RESIDENT_CONTEXT_LIMIT, 1048576);
+  assert.equal(RESIDENT_CONTEXT_LIMIT, 1024 * 1024);
 });
 
 test('an alias-free Strata catalog serves its real launch and tokenizer contracts', async (t) => {
@@ -201,9 +217,11 @@ test('catalog lists canonical identities, resolves aliases deliberately, and pro
   const show = await (await f.post('/api/show', { model: EVERYDAY })).json();
   assert.deepEqual(show.capabilities, ['completion', 'thinking', 'tools', 'vision']);
   assert.equal(show.model_info.context_length, 131072);
-  Object.assign(f.marker.models[1], { context_length: 524289, total_context_length: 524289 });
+  Object.assign(f.marker.models[1], { context_length: RESIDENT_CONTEXT_LIMIT + 1,
+    total_context_length: RESIDENT_CONTEXT_LIMIT + 1 });
   await fs.writeFile(f.file, JSON.stringify(f.marker));
-  await assert.rejects(readModelCatalog(f.config), { code: 'INVALID_MODEL_CATALOG', message: /1–524288 tokens/ });
+  await assert.rejects(readModelCatalog(f.config), { code: 'INVALID_MODEL_CATALOG',
+    message: new RegExp(`1–${RESIDENT_CONTEXT_LIMIT} tokens`) });
 });
 
 test('stable native services preserve reasoning off/max and selected-backend failures', async (t) => {
